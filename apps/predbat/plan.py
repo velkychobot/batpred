@@ -2574,9 +2574,10 @@ class Plan:
             self.plan_valid = False
 
         completion_margin = max(0, min(360, self.get_arg("charge_completion_margin", 0)))
-        charge_completion = self.calculate_best_charge and self.set_charge_window and not self.set_charge_freeze_only and completion_margin > 0
-        adjusted_charge = any("charge_complete_by" in window for window in self.charge_window_best)
-        if adjusted_charge and not charge_completion:
+        prefer_early = self.get_arg("charge_start_at_low_rate", False)
+        charge_timing = self.calculate_best_charge and self.set_charge_window and not self.set_charge_freeze_only and (completion_margin > 0 or prefer_early)
+        adjusted_charge = any("charge_completion_original" in window for window in self.charge_window_best)
+        if adjusted_charge and not charge_timing:
             recompute = True
         # Compare the ordinary economic plan against its ordinary incumbent. Revalidate the timing
         # preference against current tariffs and forecasts after that selection.
@@ -2948,7 +2949,7 @@ class Plan:
                 else:
                     self.log("New plan is a cost-neutral improvement but less fragmented ({} vs {} segments), using new plan".format(fragmentation_new, fragmentation_prev))
 
-            completion_misses = apply_charge_completion(self, completion_margin, preclip_new, completion_hold) if charge_completion else []
+            completion_misses = apply_charge_completion(self, completion_margin, preclip_new, completion_hold, prefer_early=prefer_early) if charge_timing else []
             if publish:
                 self.dashboard_item(
                     self.prefix + ".charge_completion_missed",

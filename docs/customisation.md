@@ -566,6 +566,7 @@ state of charge (SoC) before a low-rate period ends.
 | Entity | Default | Effect |
 | ------ | ------- | ------ |
 | `input_number.predbat_charge_completion_margin` | 0 minutes | Aim to reach the planned SoC this many minutes before the end of the eligible low-rate period. The range is 0–360 minutes, in five-minute steps. |
+| `switch.predbat_charge_start_at_low_rate` | Off | Prefer charging from the eligible period's opening if the forecast shows earlier energy in the battery and the economics are equivalent. |
 
 For a 22:00–06:00 low rate and a planned target of 100%, a 60-minute margin aims for 100% by 05:00 and can keep the charge window
 open until 06:00 if forecasts and price allow. The same timing preference applies to an economically selected partial charge. For
@@ -585,8 +586,19 @@ deadlines. The completion margin is measured from the end of the low-rate period
 window. The calculation allows an extra prediction step for the final top-up at a full target. The configured maximum charge rate
 applies, and the charge window remains available at that rate if the earlier deadline passes while the battery is below target.
 
-An [early off-peak start](https://github.com/springfall2008/batpred/issues/6810) is a separate proposal for having stored energy
-available earlier given equivalent costs. Set a completion margin to specify how much time you want at the target.
+**Early Off-Peak Start** can be used without a completion margin. For a flat 22:00–06:00 tariff, it can move a planned charge to
+22:00 so that energy becomes available earlier in case of a grid outage. If the tariff gets cheaper later, an earlier start that
+would cost more is rejected. Whether grid backup is available also depends on the inverter and backup configuration.
+
+With both options enabled, the earlier-start candidate must also satisfy the completion deadline. Charge Low Power can spread the
+charge over the longer window and reach its final SoC later than it would at full power. If the earlier start does not store usable
+energy sooner in the forecast, Predbat keeps the normal timing. The preference leaves periods with Octopus Intelligent dispatches
+to the existing dispatch optimisation, and leaves planned charging at other tariff rates in place.
+
+Some batteries need additional top-up after spending time at a high SoC. The preference checks the modelled bill and charge profile.
+The forecast includes configured charging losses and forecast house loads. Battery-specific standby or self-discharge losses may
+add cost outside that model. The ordinary charge-slot swap still requires a measurable metric improvement; the switch adds an
+economic tie-break after that optimisation has chosen the target.
 
 ### Charge and export rates
 

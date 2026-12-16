@@ -1258,6 +1258,14 @@ CONFIG_ITEMS = [
         "default": 0,
     },
     {
+        "name": "charge_start_at_low_rate",
+        "friendly_name": "Early off-peak start",
+        "description": "Prefer earlier battery charging within an eligible low-rate period when the modelled costs are equivalent.",
+        "type": "switch",
+        "icon": "mdi:battery-clock-outline",
+        "default": False,
+    },
+    {
         "name": "low_power_pv_threshold_w",
         "friendly_name": "Low power mode PV threshold",
         "type": "input_number",

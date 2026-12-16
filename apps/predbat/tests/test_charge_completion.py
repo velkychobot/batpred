@@ -351,6 +351,82 @@ def test_charge_completion_plan_entry(plan):
         plan.expose_config("charge_completion_margin", 0)
 
 
+def run_early_off_peak_start_tests(_plan):
+    """Compare the early preference with the ordinary plan at identical economic targets."""
+    from unit_test import create_predbat
+
+    plan = create_predbat()
+    chosen = window(1710, NIGHT_END)
+    base = setup_charge_completion(plan, [chosen], [14.0], initial_soc=5.22)
+    assert not plan.get_arg("charge_start_at_low_rate", False)
+    assert apply_charge_completion(plan, 0, base) == []
+    assert plan.charge_window_best == base[1]
+    original = charge_completion_score(plan, base[0], base[1])
+    assert apply_charge_completion(plan, 0, base, prefer_early=True) == []
+    assert plan.charge_window_best[0]["start"] == NIGHT_START
+    assert "charge_complete_by" not in plan.charge_window_best[0]
+    assert plan.charge_limit_best == [14.0]
+    assert_held(plan, 14.0, 1440)
+    adjusted = charge_completion_score(plan, plan.charge_limit_best, plan.charge_window_best)
+    assert abs(adjusted[2] - original[2]) <= 0.02
+    print("  flat prices: start 04:30 -> 22:00, target 14.00 kWh, bill {:.2f} -> {:.2f} minor units".format(original[2], adjusted[2]))
+    assert restore_charge_completion(plan) is None
+    assert plan.charge_window_best == [dict(chosen, target=14.0)]
+
+    base = setup_charge_completion(plan, [window(1710, NIGHT_END, 7.0)], [17.4], rates=[window(NIGHT_START, 1710, 19.0), window(1710, NIGHT_END, 7.0)])
+    apply_charge_completion(plan, 0, base, prefer_early=True)
+    assert plan.charge_window_best == base[1]
+    print("  mixed prices: kept the cheaper 04:30 start")
+
+    low_power_charge = window(1620, NIGHT_END)
+    base = setup_charge_completion(plan, [low_power_charge], [17.4], low_power=True)
+    apply_charge_completion(plan, 0, base, prefer_early=True)
+    assert plan.charge_window_best[0]["start"] == NIGHT_START
+    base = setup_charge_completion(plan, [low_power_charge], [17.4], low_power=True)
+
+    def score_with_top_up_cost(candidate_plan, limits, windows):
+        """Represent a forecast top-up cost found only in the longer controlled profile."""
+        metric, cost, controlled_cost, soc = charge_completion_score(candidate_plan, limits, windows)
+        if windows[0]["start"] < low_power_charge["start"]:
+            controlled_cost += 1.0
+        return metric, cost, controlled_cost, soc
+
+    with patch("charge_completion.charge_completion_score", side_effect=score_with_top_up_cost):
+        apply_charge_completion(plan, 0, base, prefer_early=True)
+    assert plan.charge_window_best == base[1]
+    print("  extra forecast top-up cost: kept 03:00 despite an equal nominal bill")
+
+    base = setup_charge_completion(plan, [chosen], [17.4])
+    plan.io_adjusted = dict.fromkeys(range(1680, 1710), True)
+    prime_flat_prediction(plan)
+    apply_charge_completion(plan, 0, base, prefer_early=True)
+    assert plan.charge_window_best == base[1]
+    assert len(plan.io_adjusted) == 30
+    print("  Intelligent: 04:00–04:30 dispatch markings and 04:30 charge unchanged")
+
+    base = setup_charge_completion(plan, [chosen], [17.4])
+    plan.all_active_keep_max = dict.fromkeys(range(1320, 1710), 50)
+    prime_flat_prediction(plan)
+    apply_charge_completion(plan, 0, base, prefer_early=True)
+    assert plan.charge_window_best == base[1]
+
+    for margin in (0, 60):
+        base = setup_charge_completion(plan, [window(1620, NIGHT_END)], [17.4], low_power=True)
+        assert apply_charge_completion(plan, margin, base, prefer_early=True) == []
+        adjusted = plan.charge_window_best[0]
+        assert adjusted["start"] == NIGHT_START, adjusted
+        assert adjusted.get("charge_complete_by") == (1740 if margin else None), adjusted
+        assert_held(plan, 17.4, NIGHT_END - margin)
+        rate, _ = find_charge_rate(1320, 8.0, adjusted, 17.4, plan.battery_rate_max_charge, 17.4, [], True, 10, 0, 1.0, 0.97, None)
+        assert 0 < rate < plan.battery_rate_max_charge
+        print("  low power: 22:00 start, {:.2f} kW requested at opening, completion margin {} min".format(rate * 60, margin))
+
+    base = setup_charge_completion(plan, [], [])
+    assert apply_charge_completion(plan, 0, base, prefer_early=True) == []
+    assert not plan.charge_window_best
+    return False
+
+
 def run_charge_completion_tests(_plan):
     """Run the charge timing scenarios on an isolated Predbat instance."""
     from unit_test import create_predbat
