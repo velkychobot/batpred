@@ -28,12 +28,12 @@ def restore_charge_completion(plan):
     hold = None
     day_shift = (plan.now_utc.date() - plan.plan_last_updated.date()).days * 1440 if plan.plan_last_updated else 0
     for window, limit in zip(plan.charge_window_best, plan.charge_limit_best):
-        if "charge_complete_by" not in window:
+        if "charge_completion_original" not in window:
             windows.append(window)
             limits.append(limit)
             continue
         start, end = window["start"] - day_shift, window["end"] - day_shift
-        if 0 <= day_shift <= 1440 and start <= plan.minutes_now < end and plan.soc_kw >= limit - SOC_TOLERANCE_KWH:
+        if "charge_complete_by" in window and 0 <= day_shift <= 1440 and start <= plan.minutes_now < end and plan.soc_kw >= limit - SOC_TOLERANCE_KWH:
             hold = (start, end, limit)
         original = window.get("charge_completion_original")
         if original is not None:
@@ -89,7 +89,7 @@ def charge_completion_clock_change(plan, start, end):
     return start_local.utcoffset() != end_local.utcoffset()
 
 
-def charge_completion_trial(plan, index, start, end, deadline, target, baseline, replace=True):
+def charge_completion_trial(plan, index, start, end, deadline, target, baseline, replace=True, prefer_early=False):
     """Adopt one trial if it holds its target and passes both forecast and cost checks."""
     windows = plan.charge_window_best.copy()
     limits = plan.charge_limit_best.copy()
@@ -99,22 +99,30 @@ def charge_completion_trial(plan, index, start, end, deadline, target, baseline,
         # A flat record (also saved with the plan) lets the next replan recover the ordinary schedule.
         original = (window["start"], window["end"], window["average"], window.get("target", limits[index]), limits[index])
     price = dp2(sum(plan.rate_import.get(minute, plan.rate_min) for minute in range(start, end)) / (end - start))
-    window = {"start": start, "end": end, "average": price, "target": target, "charge_complete_by": deadline, "charge_completion_original": original}
+    window = {"start": start, "end": end, "average": price, "target": target, "charge_completion_original": original}
+    if deadline is not None:
+        window["charge_complete_by"] = deadline
     windows[index : index + int(replace)] = [window]
     limits[index : index + int(replace)] = [target]
     trial_metric, trial_cost, trial_controlled_cost, trial_soc = charge_completion_score(plan, limits, windows)
     base_metric, base_cost, base_controlled_cost, base_soc = baseline
     # Treat a difference within the normal keep-plan threshold as a tie in the blended
     # objective, while protecting both predicted bills to within the simulation's rounding.
-    metric_tolerance = max(COST_TOLERANCE, plan.metric_min_improvement_plan)
+    metric_tolerance = COST_TOLERANCE if prefer_early else max(COST_TOLERANCE, plan.metric_min_improvement_plan)
     if trial_metric > base_metric + metric_tolerance or trial_cost > base_cost + COST_TOLERANCE or trial_controlled_cost > base_controlled_cost + COST_TOLERANCE:
         return False
 
     end_sample = end - plan.minutes_now
-    minimum_soc = charge_completion_min_soc(plan, trial_soc, deadline, end)
+    minimum_soc = charge_completion_min_soc(plan, trial_soc, deadline if deadline is not None else end, end)
     effective_target = max(charge_completion_threshold(plan, target), base_soc.get(end_sample, 0) - SOC_TOLERANCE_KWH)
     if minimum_soc < effective_target:
         return False
+    if prefer_early:
+        # A longer low-power window is only useful for backup when it actually puts
+        # energy in the battery earlier than the original plan.
+        extra_soc = max(trial_soc.get(minute, 0) - base_soc.get(minute, 0) for minute in range(start - plan.minutes_now, original[0] - plan.minutes_now, PREDICT_STEP))
+        if extra_soc <= SOC_TOLERANCE_KWH:
+            return False
     for minute, soc_max_percent in plan.all_active_keep_max.items():
         relative = minute - plan.minutes_now
         soc_ceiling = plan.soc_max * soc_max_percent / 100
@@ -122,13 +130,13 @@ def charge_completion_trial(plan, index, start, end, deadline, target, baseline,
             return False
 
     plan.charge_window_best, plan.charge_limit_best = windows, limits
-    plan.log("Charge timing: {:.3f} kWh by {}, window {} - {}".format(target, plan.time_abs_str(deadline), plan.time_abs_str(start), plan.time_abs_str(end)))
+    plan.log("Charge timing: {:.3f} kWh by {}, window {} - {}".format(target, plan.time_abs_str(deadline if deadline is not None else end), plan.time_abs_str(start), plan.time_abs_str(end)))
     return True
 
 
-def apply_charge_completion(plan, margin, preclip, hold=None):
+def apply_charge_completion(plan, margin, preclip, hold=None, prefer_early=False):
     """Try earlier completion without changing the economic target. Return missed deadlines."""
-    if not margin:
+    if not margin and not prefer_early:
         return []
     # The uncut targets record what the optimiser chose. Execution clipping can round a charge
     # ceiling up to full simply to merge slots. That is not a request for a new full charge.
@@ -142,7 +150,7 @@ def apply_charge_completion(plan, margin, preclip, hold=None):
         limits = plan.charge_limit_best
         active = [index for index, window in enumerate(windows) if limits[index] > 0 and window["start"] < end and window["end"] > max(start, plan.minutes_now)]
         if not active:
-            if hold and hold[1] == end and start <= plan.minutes_now < end and not charge_completion_clock_change(plan, start, end):
+            if margin and hold and hold[1] == end and start <= plan.minutes_now < end and not charge_completion_clock_change(plan, start, end):
                 # The charge can disappear from the economic plan as soon as the battery fills.
                 # Keep its original target eligible for the remainder, and recheck tariff and cost.
                 hold_start = max(start, hold[0])
@@ -169,11 +177,20 @@ def apply_charge_completion(plan, margin, preclip, hold=None):
         if target <= plan.reserve:
             continue
 
+        clock_change = charge_completion_clock_change(plan, start, end)
+        if prefer_early and not clock_change and cutover < min(window["start"], deadline) and not any(plan.io_adjusted.get(minute, False) for minute in range(cutover, end)):
+            baseline = baseline or charge_completion_score(plan, limits, windows)
+            if charge_completion_trial(plan, index, cutover, end, deadline if margin else None, target, baseline, prefer_early=True):
+                baseline = None
+                continue
+        if not margin:
+            continue
+
+        reason = "no_feasible_cost_neutral_schedule"
         baseline = baseline or charge_completion_score(plan, limits, windows)
         soc = baseline[3]
         threshold = charge_completion_threshold(plan, target)
-        reason = "no_feasible_cost_neutral_schedule"
-        if charge_completion_clock_change(plan, start, end):
+        if clock_change:
             reason = "clock_change"
         elif charge_completion_min_soc(plan, soc, deadline, end) >= threshold:
             # The normal schedule already provides the requested time at the target.
