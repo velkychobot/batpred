@@ -578,7 +578,8 @@ It evaluates candidates at the actual tariff prices. Manual overrides and active
 eligible period remain in the economic plan. Predbat keeps the normal schedule if the model cannot meet the requested margin at
 the normal cost. It also keeps the normal schedule when the remaining period crosses a daylight-saving transition. The log and
 `predbat.charge_completion_missed` Home Assistant entity show the missed periods, requested targets and deadlines. A margin of
-zero uses the ordinary economic schedule.
+zero uses the ordinary economic schedule. The reason `period_shorter_than_margin` identifies periods that cannot accommodate
+the requested time even if the whole eligible period is available.
 
 With **switch.predbat_set_charge_low_power** enabled, the existing charge-rate calculation aims for the earlier of the two relevant
 deadlines. The completion margin is measured from the end of the low-rate period, and the low-power margin from the end of its charge
@@ -593,6 +594,11 @@ With both options enabled, the earlier-start candidate must also satisfy the com
 charge over the longer window and reach its final SoC later than it would at full power. If the earlier start does not store usable
 energy sooner in the forecast, Predbat keeps the normal timing. The preference leaves periods with Octopus Intelligent dispatches
 to the existing dispatch optimisation, and leaves planned charging at other tariff rates in place.
+
+Some batteries need additional top-up after spending time at a high SoC. The preference checks the modelled bill and charge profile.
+The forecast includes configured charging losses and forecast house loads. Battery-specific standby or self-discharge losses may
+add cost outside that model. The ordinary charge-slot swap still requires a measurable metric improvement; the switch adds an
+economic tie-break after that optimisation has chosen the target.
 
 ### Charge and export rates
 
